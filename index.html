@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Photo Entry</title>
@@ -40,6 +39,7 @@
   #done { text-align:center; }
   #done h2 { margin: 4px 0 6px; color: var(--ok); }
   .secondary { background:#eef2f7; color: var(--ink); width:100%; margin-top: 12px; }
+  .hidden-input { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -80,11 +80,11 @@
 
     <div class="card">
       <label>Photos <b>*</b></label>
-      <div class="drop" id="drop">
+      <div class="drop" id="drop" role="button" tabindex="0">
         <strong>Tap to choose photos</strong>
         <span>or drag &amp; drop — you can select several</span>
       </div>
-      <input type="file" id="file" accept="image/*" multiple hidden>
+      <input type="file" id="file" class="hidden-input" accept="image/*" multiple>
       <div id="list"></div>
       <div class="note">Up to 10 photos, max 30 MB each.</div>
     </div>
@@ -102,18 +102,21 @@
 
 <script>
 (function () {
+  // Your Google Apps Script web app (the /exec link)
+  var API_URL = 'https://script.google.com/macros/s/AKfycbzdRPDvS3eO3LTPvyE5wBAQwES7IzPa0S3_6qXmG2t54yrpj4lEA2oDuqfVCnxq1-W1/exec';
+
   var MAX_BYTES = 30 * 1024 * 1024, MAX_PHOTOS = 10;
-  var queue = [];            // {file, url, state, el}
+  var queue = [];            // {file, url, el}
   var busy = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var drop = $('drop'), input = $('file'), list = $('list'), go = $('go'), msg = $('msg');
 
-  google.script.run.withSuccessHandler(function (need) {
-    if (need) $('codeRow').hidden = false;
-  }).needsCode();
-
+  // ---- wire up the UI first, so nothing below can stop the upload box from working ----
   drop.addEventListener('click', function () { input.click(); });
+  drop.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); input.click(); }
+  });
   input.addEventListener('change', function () { addFiles(input.files); input.value = ''; });
   ['dragenter', 'dragover'].forEach(function (e) {
     drop.addEventListener(e, function (ev) { ev.preventDefault(); drop.classList.add('over'); });
@@ -125,6 +128,14 @@
   go.addEventListener('click', submit);
   $('again').addEventListener('click', resetForNext);
 
+  // ---- ask the server whether an access code is required (failure here is harmless) ----
+  try {
+    fetch(API_URL + '?action=config')
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j && j.needsCode) $('codeRow').hidden = false; })
+      .catch(function () {});
+  } catch (e) {}
+
   function fmt(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
   function showMsg(t) { msg.textContent = t || ''; }
 
@@ -135,7 +146,7 @@
       if (!isImg) { problems.push(f.name + ' is not an image'); return; }
       if (f.size > MAX_BYTES) { problems.push(f.name + ' is over 30 MB'); return; }
       if (queue.length >= MAX_PHOTOS) { problems.push('Maximum ' + MAX_PHOTOS + ' photos'); return; }
-      var item = { file: f, url: null, state: 'ready' };
+      var item = { file: f, url: null };
       queue.push(item);
       render(item);
     });
@@ -181,12 +192,19 @@
     });
   }
 
+  // Talk to the Apps Script server. text/plain keeps this a "simple" request (no CORS preflight).
   function call(fn, arg) {
-    return new Promise(function (resolve, reject) {
-      google.script.run
-        .withSuccessHandler(resolve)
-        .withFailureHandler(function (e) { reject(new Error((e && e.message) || 'Request failed')); })[fn](arg);
-    });
+    var action = fn === 'uploadPhoto' ? 'upload' : 'submit';
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: action, payload: arg })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) throw new Error(j.error || 'Request failed');
+        return j;
+      });
   }
 
   function val(id) { return $(id).value.trim(); }
